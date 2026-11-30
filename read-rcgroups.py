@@ -1,4 +1,7 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.14"
+# ///
 """
 # Read all rcgroups.com content from email notifications.
 
@@ -22,6 +25,7 @@ https://www.rcgroups.com/forums/showthread.php?t=3496155
 Append this: `&goto=newpost`
 """
 
+import argparse
 import imaplib
 import email
 import os
@@ -46,14 +50,12 @@ processed_threads = set()
 processed_forums = set()
 
 def decode_email_body(part):
-    """Try to decode with UTF-8, fallback to other encodings if necessary."""
-    encodings = ['utf-8', 'latin-1', 'ascii']
-    for enc in encodings:
-        try:
-            return part.get_payload(decode=True).decode(enc)
-        except (UnicodeDecodeError, AttributeError):
-            continue
-    return part.get_payload(decode=True)  # Return as bytes if all decoding attempts fail
+    """Decode using the declared charset (default UTF-8), falling back to latin-1."""
+    payload = part.get_payload(decode=True) or b""
+    try:
+        return payload.decode(part.get_content_charset() or "utf-8")
+    except (UnicodeDecodeError, LookupError):
+        return payload.decode("latin-1")  # never fails
 
 def open_url_in_browser(url, delay=0.0):
     """Open the URL in a browser.  Currently Mac-specific."""
@@ -127,6 +129,12 @@ def process(mail, email_id, index, total, delete_after_processing):
 
 def main():
     """Main program."""
+    ap = argparse.ArgumentParser(description="Open rcgroups notification links.")
+    ap.add_argument("-n", "--limit", type=int, help="process only the first N messages")
+    ap.add_argument("--no-delete", action="store_true", help="don't delete processed messages")
+    args = ap.parse_args()
+    delete = delete_after_processing and not args.no_delete
+
     mail = imaplib.IMAP4_SSL(imap_host)
     mail.login(username, app_password)
 
@@ -137,12 +145,14 @@ def main():
 
     # Convert messages to a list of email IDs
     email_ids = messages[0].split()
+    print(f"Total emails in {rcgroups_folder}: {len(email_ids)}")
+    if args.limit is not None:
+        email_ids = email_ids[:args.limit]
+        print(f"Processing first {len(email_ids)}")
     total_emails = len(email_ids)
 
-    print(f"Total emails in {rcgroups_folder}: {total_emails}")
-
     for index, email_id in enumerate(email_ids, start=1):
-        process(mail, email_id, index, total_emails, delete_after_processing)
+        process(mail, email_id, index, total_emails, delete)
 
     # Close the connection and logout
     mail.close()
