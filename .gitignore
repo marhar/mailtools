@@ -1,2 +1,22 @@
+# editor
 *.bak
 *.swp
+*~
+.vscode/
+.idea/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# secrets / local env
+.env
+.envrc
+*.local
+
+# macOS
+.DS_Store

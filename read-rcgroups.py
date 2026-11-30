@@ -34,7 +34,8 @@ import subprocess
 import time
 from email.header import decode_header
 
-# Account credentials and IMAP host from environment variables
+# Account credentials and IMAP host from environment variables.
+# TODO: manage these with direnv (.envrc, gitignored; see env.example).
 username = os.environ["RCMAIL_USER"]        # e.g. foo@gmail.com
 app_password = os.environ["RCMAIL_PASSWD"]  # e.g. "aaaa bbbb cccc dddd"
 imap_host = os.environ["RCMAIL_IMAP"]       # e.g. imap.gmail.com
