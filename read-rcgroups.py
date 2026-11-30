@@ -35,9 +35,9 @@ import time
 from email.header import decode_header
 
 # Account credentials and IMAP host from environment variables
-username = os.environ["RCMAIL_USER"]
-app_password = os.environ["RCMAIL_PASSWD"]
-imap_host = os.environ["RCMAIL_IMAP"]
+username = os.environ["RCMAIL_USER"]        # e.g. foo@gmail.com
+app_password = os.environ["RCMAIL_PASSWD"]  # e.g. "aaaa bbbb cccc dddd"
+imap_host = os.environ["RCMAIL_IMAP"]       # e.g. imap.gmail.com
 
 # Settings
 
