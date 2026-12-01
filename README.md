@@ -9,7 +9,7 @@ Reads rcgroups.com subscription notifications from the Gmail label
 `rcgroups` over IMAP and opens each new thread/forum in the browser
 (macOS `open`). Processed messages are deleted unless `--no-delete`.
 
-Setup: see `env.example` for the required `RCMAIL_*` variables.
+Setup: copy `env.example` to `.envrc` (gitignored), fill in, `direnv allow`.
 
 ```sh
 ./read-rcgroups.py                  # process everything
