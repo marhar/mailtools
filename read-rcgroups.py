@@ -32,7 +32,6 @@ import os
 import re
 import subprocess
 import time
-from email.header import decode_header
 
 # Account credentials and IMAP host from environment variables.
 # TODO: manage these with direnv (.envrc, gitignored; see env.example).
@@ -45,10 +44,19 @@ imap_host = os.environ["RCMAIL_IMAP"]       # e.g. imap.gmail.com
 rcgroups_folder = "[Gmail]/rcgroups"
 #rcgroups_folder = "test2"
 delete_after_processing=True
+chunk_size = 500  # message ids per FETCH/STORE command
 
-# To keep track of processed threads and forums
-processed_threads = set()
-processed_forums = set()
+# (kind, marker text in body, URL regex, suffix appended when opening)
+PATTERNS = [
+    ("F", "You are subscribed to the forum",
+     re.compile(r'https://www\.rcgroups\.com/forums/forumdisplay\.php\?f=(\d+)'), ""),
+    ("T", "You are subscribed to the thread",
+     re.compile(r'https://www\.rcgroups\.com/forums/showthread\.php\?t=(\d+)'), "&goto=newpost"),
+]
+
+def chunks(seq, n=chunk_size):
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
 
 def decode_email_body(part):
     """Decode using the declared charset (default UTF-8), falling back to latin-1."""
@@ -58,75 +66,38 @@ def decode_email_body(part):
     except (UnicodeDecodeError, LookupError):
         return payload.decode("latin-1")  # never fails
 
-def open_url_in_browser(url, delay=0.0):
+def open_url_in_browser(url, delay=0.5):
     """Open the URL in a browser.  Currently Mac-specific."""
     subprocess.run(["open", url])
     time.sleep(delay)
 
-def process(mail, email_id, index, total, delete_after_processing):
-    """Process a single message."""
-    print(f'{index}/{total}', end=' ')
+def message_body(msg):
+    """Return the first text/plain part (or the whole body if not multipart)."""
+    if msg.is_multipart():
+        for part in msg.walk():
+            if part.get_content_type() == "text/plain":
+                return decode_email_body(part)
+        return ""
+    return decode_email_body(msg)
 
-    status, msg_data = mail.fetch(email_id, "(RFC822)")
+def extract_url(body):
+    """Return (kind, id, url) for the first subscription URL in body, or None."""
+    for kind, marker, rx, suffix in PATTERNS:
+        if marker in body:
+            m = rx.search(body)
+            if m:
+                return kind, m.group(1), m.group(0) + suffix
+    return None
 
-    for response_part in msg_data:
-        if isinstance(response_part, tuple):
-            # Parse the bytes email into a message object
-            msg = email.message_from_bytes(response_part[1])
-
-            # Decode the email subject
-            subject, encoding = decode_header(msg["Subject"])[0]
-            if isinstance(subject, bytes):
-                # If it's bytes, decode to str
-                subject = subject.decode(encoding if encoding else "utf-8")
-            # Decode email sender
-            from_ = msg.get("From")
-            #print(f"Subject: {subject} (message {index}/{total})")
-            #print(f"From: {from_}")
-
-            # Extract the message body
-            body = ""
-            if msg.is_multipart():
-                for part in msg.walk():
-                    if part.get_content_type() == "text/plain":
-                        body = decode_email_body(part)
-                        break
-            else:
-                body = decode_email_body(msg)
-
-            # TODO: Factor forum/thread processing into single function.
-            # Check for forum or thread subscription and process the first URL appropriately
-            if "You are subscribed to the forum" in body:
-                forum_urls = re.findall(r'https://www\.rcgroups\.com/forums/forumdisplay\.php\?f=\d+', body)
-                if forum_urls:
-                    url = forum_urls[0]
-                    forum_id = url.split('=')[-1]
-                    if forum_id not in processed_forums:
-                        processed_forums.add(forum_id)
-                        print(f'     F {url}')
-                        open_url_in_browser(url)
-                    else:
-                        print(f'skip F {url}')
-                    if delete_after_processing:
-                        mail.store(email_id, '+FLAGS', '\\Deleted')
-                    return  # Skip remaining text in the email after handling the first URL
-
-            if "You are subscribed to the thread" in body:
-                thread_urls = re.findall(r'https://www\.rcgroups\.com/forums/showthread\.php\?t=\d+', body)
-                if thread_urls:
-                    url = thread_urls[0]
-                    thread_id = url.split('=')[-1]
-                    if thread_id not in processed_threads:
-                        processed_threads.add(thread_id)
-                        full_url = f"{url}&goto=newpost"
-                        print(f'     T {full_url}')
-                        open_url_in_browser(full_url)
-                    else:
-                        print(f'skip T {url}')
-                    if delete_after_processing:
-                        mail.store(email_id, '+FLAGS', '\\Deleted')
-                    return  # Skip remaining text in the email after handling the first URL
-
+def fetch_all(mail, email_ids):
+    """Fetch full messages in batches without setting \\Seen. Returns {id: bytes}."""
+    out = {}
+    for batch in chunks(email_ids):
+        status, data = mail.fetch(b",".join(batch).decode(), "(BODY.PEEK[])")
+        for item in data:
+            if isinstance(item, tuple):
+                out[item[0].split()[0]] = item[1]
+    return out
 
 def main():
     """Main program."""
@@ -150,12 +121,38 @@ def main():
     if args.limit is not None:
         email_ids = email_ids[:args.limit]
         print(f"Processing first {len(email_ids)}")
-    total_emails = len(email_ids)
 
-    for index, email_id in enumerate(email_ids, start=1):
-        process(mail, email_id, index, total_emails, delete)
+    raw = fetch_all(mail, email_ids)
 
-    # Close the connection and logout
+    # Dedup: first occurrence of each (kind, id) wins; all matches get deleted.
+    unique = {}
+    to_delete = []
+    for email_id in email_ids:
+        data = raw.get(email_id)
+        if data is None:
+            continue
+        hit = extract_url(message_body(email.message_from_bytes(data)))
+        if hit is None:
+            continue
+        kind, id_, url = hit
+        unique.setdefault((kind, id_), url)
+        to_delete.append(email_id)
+
+    nthreads = sum(1 for k, _ in unique if k == "T")
+    print(f"{len(email_ids)} messages, {len(unique)} unique "
+          f"({nthreads} threads, {len(unique) - nthreads} forums), "
+          f"{len(to_delete) - len(unique)} dupes, "
+          f"{len(email_ids) - len(to_delete)} unmatched")
+
+    for i, ((kind, _), url) in enumerate(unique.items(), start=1):
+        print(f"{i}/{len(unique)} {kind} {url}")
+        open_url_in_browser(url)
+
+    if delete:
+        for batch in chunks(to_delete):
+            mail.store(b",".join(batch).decode(), "+FLAGS", "\\Deleted")
+
+    # Close the connection (expunges \\Deleted) and logout
     mail.close()
     mail.logout()
 
